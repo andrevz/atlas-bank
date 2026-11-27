@@ -1,0 +1,27 @@
+package com.atlas.bank.transaction.service.transfer;
+
+import java.math.BigDecimal;
+
+import com.atlas.bank.transaction.model.Transaction;
+import com.atlas.bank.transaction.repository.TransactionRepository;
+
+import jakarta.transaction.Transactional;
+import lombok.RequiredArgsConstructor;
+
+@RequiredArgsConstructor
+public abstract class TransactionProcessor<T> {
+    protected final TransactionRepository transactionRepository;
+
+    @Transactional
+    public Transaction process(T context) {
+        validate(context);
+        BigDecimal fee = calculateFee(context);
+        execute(context, fee);
+        return save(context, fee);
+    }
+
+    protected abstract void validate(T context);
+    protected abstract BigDecimal calculateFee(T context);
+    protected abstract void execute(T context, BigDecimal fee);
+    protected abstract Transaction save(T context, BigDecimal fee);
+}

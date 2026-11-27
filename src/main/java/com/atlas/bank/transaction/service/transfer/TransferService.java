@@ -1,0 +1,102 @@
+package com.atlas.bank.transaction.service.transfer;
+
+import com.atlas.bank.account.exception.AccountNotFoundException;
+import com.atlas.bank.account.model.Account;
+import com.atlas.bank.transaction.exception.AccountNotActiveException;
+import com.atlas.bank.transaction.exception.InsufficientFundsException;
+import com.atlas.bank.transaction.model.Transaction;
+import com.atlas.bank.account.repository.AccountRepository;
+import com.atlas.bank.transaction.repository.TransactionRepository;
+import com.atlas.bank.transaction.service.event.TransactionExecutedEvent;
+import com.atlas.bank.transaction.service.factory.TransactionFactory;
+import com.atlas.bank.transaction.service.fee.FeeCalculator;
+
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.List;
+
+@Service
+public class TransferService extends TransactionProcessor<TransferContext> implements ITransferService {
+    private final AccountRepository accountRepository;
+    private final List<FeeCalculator> feeCalculators;
+    private final ApplicationEventPublisher eventPublisher;
+
+    public TransferService(TransactionRepository transactionRepository,
+            AccountRepository accountRepository,
+            List<FeeCalculator> feeCalculators,
+            ApplicationEventPublisher eventPublisher) {
+        super(transactionRepository);
+
+        this.accountRepository = accountRepository;
+        this.feeCalculators = feeCalculators;
+        this.eventPublisher = eventPublisher;
+    }
+
+    @Override
+    @Transactional
+    public Transaction execute(Long fromId, Long toId, BigDecimal amount) {
+        // Buscar cuentas
+        Account from = accountRepository.findById(fromId)
+                .orElseThrow(() -> new AccountNotFoundException(fromId));
+        Account to = accountRepository.findById(toId)
+                .orElseThrow(() -> new AccountNotFoundException(toId));
+
+        Transaction transaction = process(new TransferContext(from, to, amount));
+
+        eventPublisher.publishEvent(new TransactionExecutedEvent(
+                transaction.getId(),
+                transaction.getType(),
+                transaction.getSourceAccountId(),
+                transaction.getTargetAccountId(),
+                transaction.getAmount(),
+                transaction.getFee()));
+
+        return transaction;
+    }
+
+    @Override
+    protected void validate(TransferContext ctx) {
+        // Validar que la cuenta esté activa
+        if (!"ACTIVE".equals(ctx.from().getStatus())) {
+            throw new AccountNotActiveException(ctx.from().getStatus(), ctx.from().getId());
+        }
+        if (!"ACTIVE".equals(ctx.to().getStatus())) {
+            throw new AccountNotActiveException(ctx.to().getStatus(), ctx.to().getId());
+        }
+
+        // Validar fondos
+        if (ctx.from().getBalance().compareTo(ctx.amount()) < 0) {
+            throw new InsufficientFundsException(ctx.from().getId(), ctx.from().getBalance(), ctx.amount());
+        }
+    }
+
+    @Override
+    protected BigDecimal calculateFee(TransferContext ctx) {
+        // Calcular comisión
+        return feeCalculators.stream()
+                .filter(fc -> fc.supports(ctx.from().getType()))
+                .findFirst()
+                .orElseThrow(() -> new RuntimeException("No hay calculador para el tipo " + ctx.from().getType()))
+                .calculate(ctx.amount());
+    }
+
+    @Override
+    protected void execute(TransferContext ctx, BigDecimal fee) {
+        // Actualizar saldos
+        ctx.from().setBalance(ctx.from().getBalance().subtract(ctx.amount()).subtract(fee));
+        ctx.to().setBalance(ctx.to().getBalance().add(ctx.amount()));
+        accountRepository.save(ctx.from());
+        accountRepository.save(ctx.to());
+    }
+
+    @Override
+    protected Transaction save(TransferContext ctx, BigDecimal fee) {
+        // Crear transacción
+        Transaction transaction = TransactionFactory.createTransaction(ctx, fee);
+
+        return transactionRepository.save(transaction);
+    }
+}

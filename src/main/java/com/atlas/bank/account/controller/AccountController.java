@@ -18,6 +18,7 @@ import java.util.List;
 @RequestMapping("/api/v1/accounts")
 @RequiredArgsConstructor
 public class AccountController {
+    
     private final IAccountService accountService;
     private final AccountMapper accountMapper;
 
